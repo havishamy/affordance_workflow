@@ -29,7 +29,7 @@ orientation_tolerance_rad: 0.05
 # Preserve object XY, orientation and scale; allow Z translation at initialization.
 # Never rotate/translate solved scene coordinates to make the table look level.
 table_constraint:
-  enabled: true
+  enabled: false
   stage: initialization_only
   frame: base
   height_m: 0.0
@@ -90,7 +90,7 @@ bottle:
   # Physical jaw-closing axis in tool coordinates. Its sign does not force
   # a wrist rotation direction; both equivalent yaw branches are considered.
   closing_axis_tool: [-1, 0, 0]
-  grasp_offset_along_axis_m: 0.010
+  grasp_offset_along_axis_m: 0.000
   approach_m: 0.10
   lift_m: 0.15
   # PLACEHOLDER: model diameter is about 55 mm; calibrate aperture and force first.
@@ -102,8 +102,8 @@ bottle:
   pour_mouth_clearance_m: 0.060
   # Tilt high above the beaker, then lower while already tilted.
   pretilt_mouth_height_m: 0.10
-  tilt_angle_deg: 50
-  tilt_steps: 12
+  tilt_angle_deg: 70
+  tilt_steps: 8
   lower_steps: 4
   hold_s: 2.0
   restore_settle_s: 1.0

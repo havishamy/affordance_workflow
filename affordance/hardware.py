@@ -53,7 +53,8 @@ class URRobot:
 
     def move_linear(
         self, pose: Sequence[float], speed: float | None = None, acceleration: float | None = None,
-    ) -> None:
+    ) -> list[float]:
+        """Move to a target and return the TCP pose measured by the arrival check."""
         if self.control is None:
             raise RuntimeError("Robot is not connected.")
         target = [float(v) for v in pose]
@@ -65,12 +66,13 @@ class URRobot:
         result = self.control.moveL(target, selected_speed, selected_acceleration)
         if isinstance(result, (bool, np.bool_)) and not bool(result):
             raise RuntimeError(f"UR moveL failed for target {target}.")
-        actual = np.asarray(self.actual_tcp_pose()[:3])
-        error = float(np.linalg.norm(actual - np.asarray(target[:3])))
+        actual_pose = self.actual_tcp_pose()
+        error = float(np.linalg.norm(np.asarray(actual_pose[:3]) - np.asarray(target[:3])))
         if error > self.config.position_tolerance_m:
             raise RuntimeError(
                 f"UR stopped {error:.4f} m from target (limit {self.config.position_tolerance_m:.4f} m)."
             )
+        return actual_pose
 
     def has_inverse_kinematics(self, pose: Sequence[float]) -> bool:
         if self.control is None:

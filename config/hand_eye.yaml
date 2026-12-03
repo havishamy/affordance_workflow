@@ -1,5 +1,5 @@
-# Derived from the user's 2026-11-09 eye-on-hand recalibration.
-# Source and coordinate interpretation: hand_eye_source.yaml and ../README.md section 7.
+# Derived from the camera-to-tool0 transform supplied on 2026-12-01.
+# The active tool0 matrix is in T_ee_cam.json. hand_eye_source.yaml records the 2026-11-09 calibration.
 # Convention: p_tcp = T_parent_camera @ p_camera (homogeneous coordinates).
 # Current T_tool0_tcp is translation +0.150 m on tool0 Z.
 # If tcp_offset changes: T_tcp_camera = inverse(T_tool0_tcp) @ T_tool0_camera.
@@ -9,7 +9,19 @@ parent_frame: tcp
 camera_frame: wrist_camera_color_optical_frame
 validated: true
 T_parent_camera:
-  - [-0.977186477059621, 0.14919772765147024, 0.1511510076560671, -0.04919883566908903]
-  - [-0.18746366693225977, -0.9404151335851678, -0.2836842436659142, 0.11479906529552086]
-  - [0.09981965053093267, -0.30554772882093023, 0.9469301044851482, -0.12708270287842805]
+  - [-0.999812, 0.013039, 0.014317, -0.003489956]
+  - [-0.016168, -0.968999, -0.246535, 0.091727458]
+  - [0.010658, -0.246721, 0.969028, -0.119289158]
   - [0.0, 0.0, 0.0, 1.0]
+
+# Previous hand-eye calibration from 2026-11-09, in meters.
+# T_tool0_camera (previous T_ee_cam.json):
+#   - [-0.977186477059621, 0.14919772765147024, 0.1511510076560671, -0.04919883566908903]
+#   - [-0.18746366693225977, -0.9404151335851678, -0.2836842436659142, 0.11479906529552086]
+#   - [0.09981965053093267, -0.30554772882093023, 0.9469301044851482, 0.02291729712157195]
+#   - [0.0, 0.0, 0.0, 1.0]
+# T_parent_camera (previous TCP-relative matrix, with a 150 mm TCP offset):
+#   - [-0.977186477059621, 0.14919772765147024, 0.1511510076560671, -0.04919883566908903]
+#   - [-0.18746366693225977, -0.9404151335851678, -0.2836842436659142, 0.11479906529552086]
+#   - [0.09981965053093267, -0.30554772882093023, 0.9469301044851482, -0.12708270287842805]
+#   - [0.0, 0.0, 0.0, 1.0]

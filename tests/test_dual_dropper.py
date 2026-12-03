@@ -192,7 +192,13 @@ class DualPipelineTests(unittest.TestCase):
     def test_execution_logs_two_distinct_stages_and_only_returns_each_to_own_bottle(self):
         robot,gripper=Mock(),Mock();pose=[-.35,.15,.3,3.14159,0,0]
         robot.actual_tcp_pose.side_effect=lambda:list(pose)
-        robot.move_linear.side_effect=lambda target:pose.__setitem__(slice(None),list(target))
+
+        def move_linear(target):
+            pose[:] = target
+            pose[2] += 0.001
+            return list(pose)
+
+        robot.move_linear.side_effect = move_linear
         workflow=ThreeStageWorkflow(self.config,robot=robot,gripper=gripper)
         with patch('affordance.three_stage_workflow.time.sleep'):
             output=workflow.execute(self.scene,('dropper',),lambda *_:None)
@@ -201,6 +207,12 @@ class DualPipelineTests(unittest.TestCase):
         events=[json.loads(s) for s in (output/'events.jsonl').read_text().splitlines()]
         releases=[e['stage'] for e in events if e['step']=='release_dropper' and e['status']=='completed']
         self.assertEqual(releases,['dropper_small','dropper_large'])
+        grasps = [event for event in events if event['step'] == 'dropper_bulb_grasp' and event['status'] == 'completed']
+        self.assertEqual([event['stage'] for event in grasps], ['dropper_small', 'dropper_large'])
+        for event, role in zip(grasps, ('small', 'large')):
+            target_z = self.scene.dropper_grasp(role)[2] + self.config.dropper_motion(role).grasp_offset_z_m
+            self.assertAlmostEqual(event['target_tcp_z_base_m'], target_z)
+            self.assertAlmostEqual(event['actual_tcp_z_base_m'], target_z + 0.001)
         robot.disconnect.assert_called_once();gripper.disconnect.assert_called_once()
 
     def test_failed_first_dropper_does_not_execute_second(self):

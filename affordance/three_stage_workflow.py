@@ -723,7 +723,14 @@ class ThreeStageWorkflow:
                     assert step.pose is not None
                     if plan.name == "bottle":
                         record["joints_before_rad"] = self.robot.actual_joints()
-                    self.robot.move_linear(step.pose)
+                    actual_pose = self.robot.move_linear(step.pose)
+                    if step.name == "dropper_bulb_grasp":
+                        record["target_tcp_z_base_m"] = step.pose[2]
+                        record["actual_tcp_z_base_m"] = actual_pose[2]
+                        LOG.info(
+                            "%s 闭爪前 Base TCP Z，目标 %.2f mm，实测 %.2f mm",
+                            plan.name, 1000 * step.pose[2], 1000 * actual_pose[2],
+                        )
                     if plan.name == "bottle":
                         record["joints_after_rad"] = self.robot.actual_joints()
                 elif step.kind == "gripper":

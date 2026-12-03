@@ -4,13 +4,13 @@
   "ee_frame": "tool0",
   "world_frame": "base",
   "camera_coordinate_convention": "opencv_optical_x_right_y_down_z_forward",
-  "original_tracking_base_frame_label": "camera_color_frame",
-  "direction_basis": "User-supplied 2026-11-09 eye_on_hand=true recalibration; existing tool0-to-OpenCV-optical convention retained.",
+  "original_tracking_base_frame_label": "camera_color_optical_frame",
+  "direction_basis": "Hand-eye matrix supplied on 2026-12-01. Uses the single_gTc.txt convention: maps OpenCV optical camera coordinates into tool0, with translation converted from millimeters to meters.",
   "physical_accuracy_validated": false,
   "T_ee_cam": [
-    [-0.977186477059621, 0.14919772765147024, 0.1511510076560671, -0.04919883566908903],
-    [-0.18746366693225977, -0.9404151335851678, -0.2836842436659142, 0.11479906529552086],
-    [0.09981965053093267, -0.30554772882093023, 0.9469301044851482, 0.02291729712157195],
+    [-0.999812, 0.013039, 0.014317, -0.003489956],
+    [-0.016168, -0.968999, -0.246535, 0.091727458],
+    [0.010658, -0.246721, 0.969028, 0.030710842],
     [0.0, 0.0, 0.0, 1.0]
   ]
 }
