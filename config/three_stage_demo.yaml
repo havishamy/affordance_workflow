@@ -91,6 +91,14 @@ bottle:
   # a wrist rotation direction; both equivalent yaw branches are considered.
   closing_axis_tool: [-1, 0, 0]
   grasp_offset_along_axis_m: 0.000
+  grasp_clearance:
+    # Measured along flange/tool0 +Z. The configured motion TCP is handled separately.
+    finger_root_from_flange_m: 0.090
+    fingertip_from_flange_m: 0.170
+    # Upper bound for the table in the bottle handling area, independent of server pose initialization.
+    table_max_z_base_m: 0.0
+    # Allow for reconstruction and physical clearance in addition to robot position tolerance.
+    margin_m: 0.010
   approach_m: 0.10
   lift_m: 0.15
   # PLACEHOLDER: model diameter is about 55 mm; calibrate aperture and force first.
@@ -113,18 +121,21 @@ dropper:
   orientation_rotvec: [3.14159, 0, 0]
   # Relative to the solved bulb affordance center; positive Z grasps higher.
   # Verify jaw/finger clearance to the glass bottle mouth before extracting.
-  grasp_offset_z_m: 0.010
+  grasp_offset_z_m: 0.00
   approach_m: 0.08
   extraction_m: 0.12
-  hold_position: 60
+  hold_position: 80
   squeeze_position: 30
   # PLACEHOLDER: nominal (unshifted) bulb affordance center to pipette outlet.
   # The workflow adds grasp_offset_z_m to obtain the shifted grasp-to-tip length.
   # The old 0.08 m TCP clearance is unsafe if the tip extends farther than that.
   tip_below_bulb_m: 0.12
   tip_clearance_above_beaker_m: 0.04
+  # Dispense once with the liquid already in the pipette, then refill between doses.
   squeeze_cycles: 1
   squeeze_hold_s: 0.5
+  # Wait at the seated height after relaxing the bulb for a refill.
+  aspiration_hold_s: 1.0
   settle_s: 0.8
 
 droppers:
@@ -133,12 +144,12 @@ droppers:
   count: 2
   minimum_size_ratio: 1.10
   # Small = dropper 1 / phenolphthalein; large = dropper 2 / acid.
-  # Both initially reuse the existing fixed-dose motion. Independently measure
+  # Both default to one dispense. Independently measure
   # tip length, extraction distance and jaw positions for the actual two pipettes.
   small:
     squeeze_cycles: 1
   large:
-    squeeze_cycles: 1
+    squeeze_cycles: 3
 
 # CPU glass-rod endpoint service. These values define the request and hard
 # result-quality gates; measure the actual rod before setting motion.validated.

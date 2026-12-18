@@ -63,6 +63,23 @@ class StopperStageConfig:
 
 
 @dataclass(frozen=True)
+class BottleGraspClearanceConfig:
+    finger_root_from_flange_m: float
+    fingertip_from_flange_m: float
+    table_max_z_base_m: float
+    margin_m: float
+
+    def validate(self) -> None:
+        if not np.all(np.isfinite((self.finger_root_from_flange_m, self.fingertip_from_flange_m,
+                                   self.table_max_z_base_m, self.margin_m))):
+            raise ValueError("Bottle grasp clearance dimensions must be finite.")
+        if not 0 < self.finger_root_from_flange_m < self.fingertip_from_flange_m:
+            raise ValueError("Bottle grasp clearance requires 0 < flange-to-root < flange-to-fingertip.")
+        if self.margin_m <= 0:
+            raise ValueError("Bottle grasp clearance margin must be positive.")
+
+
+@dataclass(frozen=True)
 class BottleStageConfig:
     grasp_orientation_rotvec: tuple[float, float, float]
     keep_grasp_orientation_until_tilt: bool
@@ -81,6 +98,7 @@ class BottleStageConfig:
     lower_steps: int
     hold_s: float
     restore_settle_s: float
+    grasp_clearance: BottleGraspClearanceConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +114,7 @@ class DropperStageConfig:
     squeeze_cycles: int
     squeeze_hold_s: float
     settle_s: float
+    aspiration_hold_s: float = 1.0
 
 
 def _dropper_config(raw: dict) -> DropperStageConfig:
@@ -108,6 +127,7 @@ def _dropper_config(raw: dict) -> DropperStageConfig:
         tip_clearance_above_beaker_m=float(raw["tip_clearance_above_beaker_m"]),
         squeeze_cycles=int(raw.get("squeeze_cycles", 1)), squeeze_hold_s=float(raw.get("squeeze_hold_s", 0.5)),
         settle_s=float(raw.get("settle_s", 0.8)),
+        aspiration_hold_s=float(raw.get("aspiration_hold_s", 1.0)),
     )
 
 
@@ -242,6 +262,9 @@ class ThreeStageConfig:
         observation = raw.get("observation", {})
         stopper = raw["stopper"]
         bottle = raw["bottle"]
+        grasp_clearance = bottle.get("grasp_clearance")
+        if grasp_clearance is not None and not isinstance(grasp_clearance, dict):
+            raise ValueError("bottle.grasp_clearance must be a mapping of measured dimensions.")
         dropper = raw["dropper"]
         droppers = raw.get("droppers", {})
         stirring_perception = raw["stirring_perception"]
@@ -339,6 +362,12 @@ class ThreeStageConfig:
                 lower_steps=int(bottle.get("lower_steps", 4)),
                 hold_s=float(bottle.get("hold_s", 2.0)),
                 restore_settle_s=float(bottle.get("restore_settle_s", 1.0)),
+                grasp_clearance=None if grasp_clearance is None else BottleGraspClearanceConfig(
+                    finger_root_from_flange_m=float(grasp_clearance["finger_root_from_flange_m"]),
+                    fingertip_from_flange_m=float(grasp_clearance["fingertip_from_flange_m"]),
+                    table_max_z_base_m=float(grasp_clearance["table_max_z_base_m"]),
+                    margin_m=float(grasp_clearance["margin_m"]),
+                ),
             ),
             dropper=_dropper_config(dropper),
             stirring_perception=StirringPerceptionConfig(
@@ -421,7 +450,8 @@ class ThreeStageConfig:
             motion = self.dropper_motion(role)
             if motion.squeeze_cycles < 1 or motion.tip_below_bulb_m + motion.grasp_offset_z_m <= 0:
                 raise ValueError(f"{role} dropper needs positive squeeze cycles and effective tip length.")
-            for key in ("approach_m", "extraction_m", "tip_below_bulb_m", "tip_clearance_above_beaker_m", "squeeze_hold_s", "settle_s"):
+            for key in ("approach_m", "extraction_m", "tip_below_bulb_m", "tip_clearance_above_beaker_m",
+                        "squeeze_hold_s", "settle_s", "aspiration_hold_s"):
                 value = getattr(motion, key)
                 if not math.isfinite(value) or (value < 0 if key == "settle_s" else value <= 0):
                     raise ValueError(f"Invalid {role} dropper {key}.")
@@ -431,6 +461,8 @@ class ThreeStageConfig:
                 raise ValueError(f"{role} dropper requires 0 <= squeeze < hold < open_position.")
         self.grasp_center.validate()
         self.beaker_opening.validate()
+        if self.bottle.grasp_clearance is not None:
+            self.bottle.grasp_clearance.validate()
         # Observation mode creates fresh capture/result directories. Do not
         # reject a valid new observation merely because old captures were
         # cleaned up; mode 0 performs its own manifest/result validation.

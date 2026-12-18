@@ -140,6 +140,35 @@ class DualPipelineTests(unittest.TestCase):
         first=next(s for s in plans[3].steps if s.kind=='moveL')
         np.testing.assert_allclose(first.pose[:2],plans[2].last_pose[:2])
 
+    def test_later_doses_refill_at_the_selected_droppers_original_pose(self):
+        config = replace(self.config, dropper_large=replace(
+            self.config.dropper_motion('large'), squeeze_cycles=3, aspiration_hold_s=1.25,
+        ))
+        workflow = ThreeStageWorkflow(config)
+        plan = workflow.plan_stage('dropper_large', self.scene, workflow.captured_tcp_pose())
+        cfg = config.dropper_motion('large')
+        indices = {step.name: index for index, step in enumerate(plan.steps)}
+
+        for dose in (2, 3):
+            with self.subTest(dose=dose):
+                refill = plan.steps[indices[f'wait_drop_{dose - 1}'] + 1:indices[f'squeeze_{dose}']]
+                actions = [step for step in refill if step.kind != 'checkpoint']
+                self.assertEqual([step.name for step in actions], [
+                    f'lift_for_refill_{dose}', f'above_source_for_refill_{dose}',
+                    f'compress_before_refill_{dose}', f'hold_compression_before_refill_{dose}',
+                    f'reinsert_for_refill_{dose}', f'relax_for_refill_{dose}',
+                    f'wait_for_aspiration_{dose}', f'extract_after_refill_{dose}',
+                    f'dropper_to_transit_{dose}', f'dropper_over_beaker_transit_{dose}',
+                    f'dropper_above_target_{dose}', f'dropper_dose_position_{dose}',
+                ])
+                self.assertEqual(actions[2].gripper_position, cfg.squeeze_position)
+                self.assertEqual(actions[5].gripper_position, cfg.hold_position)
+                self.assertEqual(actions[6].seconds, cfg.aspiration_hold_s)
+                np.testing.assert_allclose(actions[4].pose, plan.steps[indices['dropper_bulb_grasp']].pose)
+                np.testing.assert_allclose(actions[7].pose, plan.steps[indices['extract_dropper']].pose)
+                np.testing.assert_allclose(actions[-1].pose, plan.steps[indices['dropper_dose_position']].pose)
+        self.assertGreater(indices['release_dropper'], indices['wait_drop_3'])
+
     def test_missing_second_instance_and_bad_server_ranking_are_rejected(self):
         missing=json.loads(json.dumps(self.payload));del missing['objects']['dropper_b']
         with self.assertRaises(ValueError):validate_complex_result(missing,DUAL_OBJECTS)
@@ -199,7 +228,8 @@ class DualPipelineTests(unittest.TestCase):
             return list(pose)
 
         robot.move_linear.side_effect = move_linear
-        workflow=ThreeStageWorkflow(self.config,robot=robot,gripper=gripper)
+        config = replace(self.config, dropper_large=replace(self.config.dropper_motion('large'), squeeze_cycles=2))
+        workflow=ThreeStageWorkflow(config,robot=robot,gripper=gripper)
         with patch('affordance.three_stage_workflow.time.sleep'):
             output=workflow.execute(self.scene,('dropper',),lambda *_:None)
         done=json.loads((output/'completed.json').read_text())
@@ -207,6 +237,8 @@ class DualPipelineTests(unittest.TestCase):
         events=[json.loads(s) for s in (output/'events.jsonl').read_text().splitlines()]
         releases=[e['stage'] for e in events if e['step']=='release_dropper' and e['status']=='completed']
         self.assertEqual(releases,['dropper_small','dropper_large'])
+        refills = [e['stage'] for e in events if e['step'] == 'relax_for_refill_2' and e['status'] == 'completed']
+        self.assertEqual(refills, ['dropper_large'])
         grasps = [event for event in events if event['step'] == 'dropper_bulb_grasp' and event['status'] == 'completed']
         self.assertEqual([event['stage'] for event in grasps], ['dropper_small', 'dropper_large'])
         for event, role in zip(grasps, ('small', 'large')):

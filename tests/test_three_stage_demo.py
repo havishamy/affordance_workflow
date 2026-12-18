@@ -71,6 +71,40 @@ class ThreeStageTests(unittest.TestCase):
         self.assertEqual(len(pose), 6)
         self.assertIn("TCP offset changed since capture", " ".join(logs.output))
 
+    def test_bottle_grasp_clearance_filters_low_peak_before_ranking(self):
+        bottle = replace(self.config.bottle, grasp_offset_along_axis_m=-0.005)
+        workflow = ThreeStageWorkflow(replace(self.config, bottle=bottle))
+        low = np.array([[-0.52, 0.199, 0.052], [-0.52, 0.200, 0.052], [-0.52, 0.201, 0.052]])
+        high = low + [0.0, 0.0, 0.013]
+        region = replace(self.scene.bottle_grasp_region, points=np.concatenate((low, high)),
+                         scores=np.array([9.0, 9.0, 9.0, 1.0, 1.0, 1.0]))
+        scene = replace(self.scene, bottle_grasp_region=region, bottle_body_grasp=low[1])
+
+        plan = workflow.plan_stage("bottle", scene, workflow.captured_tcp_pose())
+
+        clearance = plan.metadata["grasp_clearance"]
+        self.assertAlmostEqual(clearance["original_tcp_z_base_m"], 0.047)
+        self.assertAlmostEqual(clearance["minimum_tcp_z_base_m"], 0.050)
+        self.assertAlmostEqual(clearance["selected_tcp_z_base_m"], 0.060)
+        self.assertAlmostEqual(clearance["finger_root_gap_m"], 0.025)
+        self.assertAlmostEqual(clearance["fingertip_table_gap_m"], 0.050)
+        for name in ("bottle_body_grasp", "replace_bottle"):
+            self.assertAlmostEqual(next(step.pose[2] for step in plan.steps if step.name == name), 0.060)
+
+    def test_bottle_grasp_clearance_blocks_unsafe_candidates_before_joint_checks(self):
+        robot, gripper = Mock(), Mock()
+        clearance = replace(self.config.bottle.grasp_clearance, table_max_z_base_m=0.055)
+        config = replace(self.config, bottle=replace(self.config.bottle, grasp_clearance=clearance))
+        workflow = ThreeStageWorkflow(config, robot=robot, gripper=gripper)
+        robot.actual_joints.return_value = [0.0] * 6
+
+        with self.assertRaisesRegex(RuntimeError, r"No bottle grasp candidate passes finger clearance.*0\.0800 m"):
+            workflow._select_live_bottle_plan(self.scene, workflow.captured_tcp_pose())
+
+        robot.inverse_kinematics.assert_not_called()
+        robot.move_linear.assert_not_called()
+        gripper.set_position.assert_not_called()
+
     def test_bottle_mouth_pivot_and_tilt_toward_beaker(self):
         workflow = ThreeStageWorkflow(self.config)
         plan = workflow.plan_stage("bottle", self.scene, workflow.captured_tcp_pose())

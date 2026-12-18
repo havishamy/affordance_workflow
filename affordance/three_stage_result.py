@@ -127,6 +127,14 @@ def _circle_from_partial_rim(points: np.ndarray) -> tuple[np.ndarray, float, flo
 
 
 @dataclass(frozen=True)
+class BottleGraspRegion:
+    points: np.ndarray
+    scores: np.ndarray | None
+    axis: np.ndarray
+    obstacle_top_base_m: float
+
+
+@dataclass(frozen=True)
 class SceneGeometry:
     stopper_grasp: np.ndarray
     bottle_body_grasp: np.ndarray
@@ -142,6 +150,7 @@ class SceneGeometry:
     dropper_instance_ids: dict[str, str] = field(default_factory=dict)
     dropper_size_ranking: dict[str, Any] = field(default_factory=dict)
     model_artifacts: dict[str, str] = field(default_factory=dict)
+    bottle_grasp_region: BottleGraspRegion | None = None
 
     def dropper_grasp(self, role: str) -> np.ndarray:
         if role == "single" and not self.dropper_instance_ids:
@@ -409,4 +418,12 @@ def load_scene(config: ThreeStageConfig) -> SceneGeometry:
         dropper_instance_ids=dropper_ids if ranking else {},
         dropper_size_ranking=ranking,
         model_artifacts=model_artifacts,
+        bottle_grasp_region=BottleGraspRegion(
+            points=regions["body_grasp"],
+            scores=region_scores["body_grasp"],
+            axis=object_axis("wide_mouth_bottle"),
+            # The initial model includes the stopper. Counting it keeps the
+            # upper bound conservative without inferring a glass rim from scores.
+            obstacle_top_base_m=float(max(bottle_model[:, 2].max(), regions["body_grasp"][:, 2].max())),
+        ),
     )

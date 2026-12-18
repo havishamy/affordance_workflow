@@ -12,11 +12,11 @@ from typing import Callable, Sequence
 import cv2
 import numpy as np
 
-from .geometry import rotvec_to_matrix
+from .geometry import pose_to_matrix, rotvec_to_matrix
 from .hardware import DHGripper, URRobot
 from .three_stage_config import ThreeStageConfig
 from .three_stage_result import SceneGeometry, _read_ply_xyz, load_scene
-from .target_geometry import sample_opening_disk, unit_axis
+from .target_geometry import sample_opening_disk, unit_axis, weighted_modal_center
 from .dropper_instances import LEGACY_CHEMISTRY_STAGES
 
 LOG = logging.getLogger(__name__)
@@ -235,6 +235,65 @@ class ThreeStageWorkflow:
         )
         return StagePlan("stopper", steps)
 
+    def _bottle_finger_offsets_z(self, orientation: Sequence[float]) -> tuple[float, float]:
+        clearance = self.config.bottle.grasp_clearance
+        assert clearance is not None
+        flange_to_tcp = pose_to_matrix(self.config.base.robot.tcp_offset)
+        flange_rotation = rotvec_to_matrix(orientation) @ flange_to_tcp[:3, :3].T
+        flange_axis_z = float(flange_rotation[2, 2])
+        if not np.isclose(flange_axis_z, -1.0, atol=1e-6, rtol=0.0):
+            raise ValueError("Bottle grasp clearance requires vertical, downward-facing fingers.")
+        flange_offset_z = float(-flange_rotation[2] @ flange_to_tcp[:3, 3])
+        return (
+            flange_offset_z + flange_axis_z * clearance.finger_root_from_flange_m,
+            flange_offset_z + flange_axis_z * clearance.fingertip_from_flange_m,
+        )
+
+    def _bottle_grasp_target(self, scene: SceneGeometry) -> tuple[np.ndarray, dict]:
+        cfg = self.config.bottle
+        offset = scene.bottle_axis_out * cfg.grasp_offset_along_axis_m
+        original = scene.bottle_body_grasp + offset
+        clearance = cfg.grasp_clearance
+        if clearance is None:
+            return original, {}
+        region = scene.bottle_grasp_region
+        if region is None:
+            raise ValueError("Bottle grasp clearance requires reconstructed bottle geometry.")
+
+        root_z, tip_z = self._bottle_finger_offsets_z(cfg.grasp_orientation_rotvec)
+        margin = clearance.margin_m + self.config.base.robot.position_tolerance_m
+        min_tcp_z = max(region.obstacle_top_base_m - root_z, clearance.table_max_z_base_m - tip_z) + margin
+        # Filter by the final TCP height, including the configured grasp offset.
+        # Keep the existing XYZ fences on both the affordance points and the TCP.
+        motion = self.config.base.motion
+        lower = np.asarray(motion.workspace_min)
+        upper = np.asarray(motion.workspace_max)
+        candidate_lower = np.maximum(lower, lower - offset)
+        candidate_upper = np.minimum(upper, upper - offset)
+        candidate_lower[2] = max(candidate_lower[2], min_tcp_z - offset[2])
+        try:
+            center, report = weighted_modal_center(
+                region.points, region.scores, region.axis, config=self.config.grasp_center,
+                bounds=(candidate_lower, candidate_upper),
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"No bottle grasp candidate passes finger clearance. Minimum TCP Z is {min_tcp_z:.4f} m; "
+                f"bottle obstacle top is {region.obstacle_top_base_m:.4f} m: {exc}"
+            ) from exc
+        grasp = center + offset
+        return grasp, {"grasp_clearance": {
+            "bottle_obstacle_top_base_m": region.obstacle_top_base_m,
+            "table_max_z_base_m": clearance.table_max_z_base_m,
+            "required_margin_m": margin,
+            "minimum_tcp_z_base_m": min_tcp_z,
+            "original_tcp_z_base_m": float(original[2]),
+            "selected_tcp_z_base_m": float(grasp[2]),
+            "finger_root_gap_m": float(grasp[2] + root_z - region.obstacle_top_base_m),
+            "fingertip_table_gap_m": float(grasp[2] + tip_z - clearance.table_max_z_base_m),
+            "eligible_region_points": report["eligible_points"],
+        }}
+
     def _plan_bottle(
         self, scene: SceneGeometry, current_pose: Sequence[float], orientation_branch: int | None = None,
     ) -> StagePlan:
@@ -251,7 +310,7 @@ class ThreeStageWorkflow:
                 f"the inset receiving opening radius {receiving_radius:.4f} m."
             )
         up = scene.bottle_axis_out
-        grasp = scene.bottle_body_grasp + up * cfg.grasp_offset_along_axis_m
+        grasp, clearance_metadata = self._bottle_grasp_target(scene)
         approach = grasp + up * cfg.approach_m
         mouth = scene.stopper_grasp + up * cfg.stopper_center_to_mouth_m
 
@@ -365,6 +424,7 @@ class ThreeStageWorkflow:
             "orientation_transition_deg": 0.0 if cfg.keep_grasp_orientation_until_tilt else math.degrees(angles[branch]),
             "equivalent_branch_transition_deg": [math.degrees(angle) for angle in angles],
             "orientation_selection": "nearest_rotation_offline; joint-path selection before live bottle motion",
+            **clearance_metadata,
         })
 
     def _bottle_joint_preflight(self, plan: StagePlan, current_pose, start_joints) -> dict:
@@ -454,6 +514,8 @@ class ThreeStageWorkflow:
             scene.beaker_mouth_center[2] + tip_below_shifted_grasp_m + cfg.tip_clearance_above_beaker_m,
         ])
         above_target = target + np.array([0, 0, cfg.approach_m])
+        source_transit = self._transit(extracted)
+        beaker_transit = self._transit(above_target)
         steps: list[Step] = [
             _grip("open_before_dropper", self.config.base.gripper.open_position),
             _move("raise_for_dropper", self._transit(current_pose[:3]), current_pose[3:]),
@@ -465,14 +527,29 @@ class ThreeStageWorkflow:
             _checkpoint("check_dropper_grip_before_extract"),
             _move("extract_dropper", extracted, cfg.orientation_rotvec),
             _checkpoint("check_pipette_is_free"),
-            _move("dropper_to_transit", self._transit(extracted), cfg.orientation_rotvec),
-            _move("dropper_over_beaker_transit", self._transit(above_target), cfg.orientation_rotvec),
-            _move("dropper_above_target", above_target, cfg.orientation_rotvec),
-            _move("dropper_dose_position", target, cfg.orientation_rotvec),
-            _checkpoint("check_tip_clearance_before_dosing"),
         ]
         for number in range(1, cfg.squeeze_cycles + 1):
+            suffix = "" if number == 1 else f"_{number}"
+            if number > 1:
+                # Compress with the tip out of the liquid, then relax at the original seated pose.
+                steps.extend((
+                    _move(f"lift_for_refill{suffix}", beaker_transit, cfg.orientation_rotvec),
+                    _move(f"above_source_for_refill{suffix}", source_transit, cfg.orientation_rotvec),
+                    _grip(f"compress_before_refill{suffix}", cfg.squeeze_position),
+                    _wait(f"hold_compression_before_refill{suffix}", cfg.squeeze_hold_s),
+                    _move(f"reinsert_for_refill{suffix}", bulb, cfg.orientation_rotvec),
+                    _checkpoint(f"check_tip_submerged_before_refill{suffix}"),
+                    _grip(f"relax_for_refill{suffix}", cfg.hold_position),
+                    _wait(f"wait_for_aspiration{suffix}", cfg.aspiration_hold_s),
+                    _move(f"extract_after_refill{suffix}", extracted, cfg.orientation_rotvec),
+                    _checkpoint(f"check_pipette_is_free_after_refill{suffix}"),
+                ))
             steps.extend((
+                _move(f"dropper_to_transit{suffix}", source_transit, cfg.orientation_rotvec),
+                _move(f"dropper_over_beaker_transit{suffix}", beaker_transit, cfg.orientation_rotvec),
+                _move(f"dropper_above_target{suffix}", above_target, cfg.orientation_rotvec),
+                _move(f"dropper_dose_position{suffix}", target, cfg.orientation_rotvec),
+                _checkpoint(f"check_tip_clearance_before_dosing{suffix}"),
                 _grip(f"squeeze_{number}", cfg.squeeze_position),
                 _wait(f"hold_squeeze_{number}", cfg.squeeze_hold_s),
                 _grip(f"relax_{number}", cfg.hold_position),
@@ -480,7 +557,7 @@ class ThreeStageWorkflow:
             ))
         steps.extend((
             _move("retract_dropper_from_beaker", above_target, cfg.orientation_rotvec),
-            _move("dropper_return_transit", self._transit(extracted), cfg.orientation_rotvec),
+            _move("dropper_return_transit", source_transit, cfg.orientation_rotvec),
             _move("over_dropper_original", self._transit(approach), cfg.orientation_rotvec),
             _move("return_dropper_approach", approach, cfg.orientation_rotvec),
             _move("replace_dropper", bulb, cfg.orientation_rotvec),
@@ -527,6 +604,15 @@ class ThreeStageWorkflow:
                     raise ValueError(f"{plan.name}.{step.name} leaves the workspace between waypoints.")
             previous = target
         if plan.name == "bottle":
+            clearance = plan.metadata.get("grasp_clearance")
+            if clearance is not None:
+                for step in plan.steps:
+                    if step.name in ("bottle_body_grasp", "replace_bottle") and step.pose is not None:
+                        root_z, tip_z = self._bottle_finger_offsets_z(step.pose[3:])
+                        gap = min(step.pose[2] + root_z - clearance["bottle_obstacle_top_base_m"],
+                                  step.pose[2] + tip_z - clearance["table_max_z_base_m"])
+                        if gap < clearance["required_margin_m"] - 1e-9:
+                            raise ValueError(f"{step.name} fails bottle finger clearance: gap {gap:.4f} m.")
             return self._bottle_model_clearance_advisories(plan, scene)
         return []
 
